@@ -35,14 +35,13 @@ helper="$dir/worktrees"
 if [ ! -x "$helper" ]; then
     # A plugin manager runs the source checkout. Build once, and after updates.
     helper="$dir/target/release/twigmux"
-    set +f
-    for source in "$dir"/src/*.rs "$dir/Cargo.toml" "$dir/Cargo.lock" "$dir/twigmux.tmux"; do
-        if [ ! -x "$helper" ] || [ "$source" -nt "$helper" ]; then
-            tmux display-message "Building twigmux…"
-            "$dir/install" --build || { tmux display-message "twigmux build failed. Run ./install --build for details."; exit 1; }
-            break
-        fi
-    done
+    if [ ! -x "$helper" ] || [ -n "$(find "$dir/src" "$dir/tmux" "$dir/Cargo.toml" "$dir/Cargo.lock" "$dir/twigmux.tmux" -type f -newer "$helper" -print)" ]; then
+        tmux display-message "Building twigmux…"
+        "$dir/install" --build || {
+            tmux display-message "twigmux build failed. Run ./install --build for details."
+            exit 1
+        }
+    fi
 fi
 tmux set-environment -g TWIGMUX_BIN "$helper"
 if [ "$candidate" != "${key:-a}" ]; then

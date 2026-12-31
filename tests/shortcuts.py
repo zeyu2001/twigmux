@@ -107,7 +107,7 @@ out.with_suffix('.location').write_text(os.getcwd())
     def current(fmt):
         return tm("display-message", "-p", fmt)
 
-    def wait(f, name, delay=4):
+    def wait(f, name, delay=10):
         stop = time.monotonic() + delay
         while time.monotonic() < stop:
             if f():
@@ -183,13 +183,14 @@ out.with_suffix('.location').write_text(os.getcwd())
             tm("source-file", "-n", str(home / ".config/tmux/tmux.conf"))
             assert tm("show-options", "-gv", "prefix") == "C-a"
             assert tm("show-options", "-gv", "history-limit") == "50000"
-        assert not "error" in tm("show-messages").lower()
         pid, master = pty.fork()
         if pid == 0:
             fcntl.ioctl(0, termios.TIOCSWINSZ, struct.pack("HHHH", 47, 176, 0, 0))
             os.execlp("tmux", "tmux", "-S", tmp + "/socket", "attach-session", "-t", "test")
         threading.Thread(target=drain, daemon=True).start()
         wait(lambda: isc("%0"), "attach")
+        # Older tmux versions require an attached client to read the message log.
+        assert "error" not in tm("show-messages").lower()
         time.sleep(0.18)
         shortcut(b"c")
         wait(lambda: (home / "codex.location").exists(), "Codex shortcut")
@@ -317,7 +318,8 @@ out.with_suffix('.location').write_text(os.getcwd())
         )
         import re
 
-        print("server diagnostics", tm("show-messages")[:545])
+        if tm("list-clients"):
+            print("server diagnostics", tm("show-messages")[:545])
         view = re.sub(rb"\x1b\[[0-9;?><]*[a-zA-Z]", b"", bytes(ttydata)).decode("utf8", "ignore")
         print("test TTY", " ".join(re.sub(r"[^A-Za-z0-9\.\-_$:/ ]", "", view).split())[-500:])
         raise

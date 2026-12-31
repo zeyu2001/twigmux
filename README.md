@@ -33,9 +33,17 @@ Press your prefix (**Ctrl+B** by default), release it, then press **a**. In a Gi
 
 If `a` is taken, try `Shift+A`. To choose another key, put `set -g @twigmux-key G` before the plugin loads.
 
-## Why use this over [dmux](https://github.com/standardagents/dmux)?
+## Why twigmux over [dmux](https://github.com/standardagents/dmux)?
 
-If you're in `src/api`, your agent opens in that subfolder in its own checkout. You talk to it in the pane and merge with Git as usual. Pick dmux if you'd like a dashboard to track agents, send a prompt to several at once or manage pull requests.
+If you already live in tmux, launching a coding agent should feel as natural as splitting a pane.
+
+- **Keep your workflow.** The plugin adds one menu and keeps your prefix, keybindings, sessions and status bar.
+- **Isolate each agent.** One shortcut creates a branch and worktree from your current commit, then opens the agent in a new pane. Your uncommitted edits stay put.
+- **Keep your context.** Start in the same subdirectory with your usual CLI settings and supported model preferences.
+- **No extra runtime.** twigmux ships as a single Rust binary. It needs no Node.js runtime or background service of its own.
+- **Git stays in your hands.** Review, commit, merge and clean up however you normally would.
+
+[dmux](https://github.com/standardagents/dmux) is a great choice if you want a dedicated interface for orchestrating agents. twigmux is for people who already have one they like — tmux.
 
 <details>
 <summary>Setup options and worktree cleanup</summary>

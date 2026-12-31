@@ -4,12 +4,12 @@ import json
 import os
 import pty
 import subprocess
-import sys
 import tempfile
 import unittest
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
+BIN = ROOT / "target/release/twigmux"
 
 
 class Setup(unittest.TestCase):
@@ -40,7 +40,7 @@ class Setup(unittest.TestCase):
         return r.stdout.strip()
 
     def install(self, *args, **kw):
-        return self.run_tool(sys.executable, ROOT / "install", "--yes", *args, **kw)
+        return self.run_tool(BIN, "install", "--yes", *args, **kw)
 
     def repo(self, name):
         folder = self.home / name
@@ -48,40 +48,63 @@ class Setup(unittest.TestCase):
         return folder
 
     def projects(self):
-        return set(self.run_tool(self.dest / "worktrees", "list").splitlines())
+        return set(self.run_tool(BIN, "list").splitlines())
+
+    def interactive(self, answers, *args):
+        master, slave = pty.openpty()
+        try:
+            os.write(master, answers.encode())
+            output = subprocess.run(
+                [BIN, "install", *args],
+                cwd=self.home, env=self.env, stdin=slave, capture_output=True, timeout=5,
+            )
+            self.assertEqual(output.returncode, 0, output.stderr)
+            return output.stdout.decode()
+        finally:
+            os.close(master)
+            os.close(slave)
+
+    def test_first_run(self):
+        a = self.repo("New folder/Group/nested")
+        out = self.interactive("~/missing\n~/New folder\n")
+        self.assertEqual(out.count("Where do you keep"), 2)
+        self.assertEqual(self.projects(), {str(a)})
+        self.assertFalse((self.home / ".zlogin").exists())
+        self.assertTrue((self.dest / "twigmux/worktrees").exists())
+        self.assertEqual(self.run_tool(self.dest / "twigmux/worktrees", "list"), str(a))
+        self.assertIn("Already up to date", self.interactive(""))
+
+    def test_keep_existing_tmux_config(self):
+        a = self.repo("Code/app")
+        conf = self.home / ".tmux.conf"
+        original = "set -g prefix C-g\nbind a display-message mine"
+        conf.write_text(original)
+        self.interactive("\nn\n")
+        self.assertEqual(conf.read_text(), original)
+        self.assertFalse(self.dest.exists())
+        self.interactive("\ny\n")
+        self.assertTrue(conf.read_text().startswith(original + "\nrun-shell "))
+        self.assertEqual(conf.read_text().count("twigmux.tmux"), 1)
+        self.assertEqual(next((self.dest / "backups").glob("*/.tmux.conf")).read_text(), original)
+        self.assertIn("Already up to date", self.install())
+        self.assertEqual(self.projects(), {str(a)})
+        self.assertFalse((self.dest / "tmux.conf").exists())
 
     def test_interactive_paths_and_cancellation(self):
-        self.repo("Work/old")
+        old = self.repo("Work/old")
         a = self.repo("New folder/group/nested")
         b = self.repo("New folder/direct")
         c = self.repo("External/repo")
-
-        def interactive(accept):
-            master, slave = pty.openpty()
-            try:
-                os.write(
-                    master, ("n\n~/New folder\n~/External/repo\n\n1\n" + accept + "\n").encode()
-                )
-                result = subprocess.run(
-                    [sys.executable, ROOT / "install", "--configure"],
-                    cwd=self.home,
-                    env=self.env,
-                    stdin=slave,
-                    capture_output=True,
-                    timeout=6,
-                )
-                self.assertEqual(result.returncode, 0, result.stderr)
-            finally:
-                os.close(master)
-                os.close(slave)
-
-        self.install()
-        original = (self.dest / "projects.json").read_bytes()
-        interactive("n")
-        self.assertEqual(original, (self.dest / "projects.json").read_bytes())
-        interactive("y")
+        self.interactive("\n")
+        self.assertEqual(self.projects(), {str(old)})
+        self.interactive("~/New folder\nn\n", "--configure")
+        self.assertEqual(self.projects(), {str(old)})
+        self.interactive("~/New folder\ny\n", "--configure")
+        self.assertEqual(self.projects(), {str(a), str(b)})
+        self.install("--configure", "~/New folder", "~/External/repo", "--depth", "1")
         self.assertEqual(self.projects(), {str(b), str(c)})
-        self.assertNotIn(str(a), self.projects())
+        selection = json.loads((self.dest / "projects.json").read_text())
+        self.assertEqual(selection["repos"], ["~/External/repo"])
 
     def test_default_and_live_refresh(self):
         direct = self.repo("Work/direct")

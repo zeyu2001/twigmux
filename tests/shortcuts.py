@@ -14,15 +14,18 @@ from pathlib import Path
 os.umask(0o077)
 base = Path(__file__).resolve().parents[1]
 tool_path = os.environ["PATH"]
+binary = base / "target/release/twigmux"
+plugin = "--plugin" in sys.argv
+
 with tempfile.TemporaryDirectory(prefix="tmuxtest-") as tmp:
     home = Path(tmp).resolve()
     tmp = str(home)
-    repo = home / "My projects" / "Group" / "A fixture"
+    repo = home / "My projects" / "Group" / "Alex's fixture"
     repo.mkdir(parents=True)
     (home / ".config").mkdir()
     (home / "tools").mkdir()
 
-    for name in ["claude", "codex"]:
+    for name in ["claude", "codex", "devin"]:
         stub = home / "tools" / name
         stub.write_text("""#!/usr/bin/env python3
 from pathlib import Path
@@ -58,8 +61,12 @@ out.with_suffix('.location').write_text(os.getcwd())
         return run("git", *a)
 
     git("init", "-q", "-b", "main")
-    run(sys.executable, base / "install", "--yes", "--root", home / "My projects", "--depth", "2")
-    assert run(home / ".config/tmux/worktrees", "list") == str(repo)
+    if plugin:
+        (home / ".tmux.conf").write_text(
+            "set -g prefix C-g\nset -g status-left hello\nbind a display-message mine\n"
+        )
+    run(binary, "install", "--yes", *([] if plugin else ["--full"]), home / "My projects")
+    assert run(binary, "list") == str(repo)
     (repo / "tracked").write_text("original")
     (repo / ".agents/skills/test-skill").mkdir(parents=True)
     (repo / ".agents/skills/test-skill/SKILL.md").write_text("test skill")
@@ -115,7 +122,15 @@ out.with_suffix('.location').write_text(os.getcwd())
         os.write(master, v)
 
     def shortcut(v):
-        key(b"\001" + v)
+        if not plugin:
+            key(b"\001" + v)
+        elif v in (b"p", b"c", b"w", b"a", b"n", b"D"):
+            ttydata.clear()
+            key(b"\007A")
+            wait(lambda: b"Codex" in ttydata and b"Devin" in ttydata, "twigmux menu")
+            key(v)
+        else:
+            key(b"\007" + {b"\t": b";"}.get(v, v))
 
     def drain():
         try:
@@ -140,16 +155,34 @@ out.with_suffix('.location').write_text(os.getcwd())
 
     try:
         tm("new-session", "-d", "-x", "176", "-y", "47", "-s", "test", "-c", str(repo))
-        tm("source-file", "-n", str(home / ".config/tmux/tmux.conf"))
-        print(
-            "prefix",
-            tm("show-options", "-gv", "prefix"),
-            "mouse",
-            tm("show-options", "-gv", "mouse"),
-            flush=True,
-        )
-        assert tm("show-options", "-gv", "prefix") == "C-a"
-        assert tm("show-options", "-gv", "history-limit") == "50000"
+        if plugin:
+            wait(lambda: tm("show-option", "-gqv", "@twigmux-active-key") == "A", "plugin load")
+            assert tm("show-options", "-gv", "prefix") == "C-g"
+            assert tm("show-options", "-gv", "status-left") == "hello"
+            assert "mine" in tm("list-keys", "-T", "prefix", "a")
+            assert "new-window" in tm("list-keys", "-T", "prefix", "c")
+            assert "choose-tree" in tm("list-keys", "-T", "prefix", "w")
+            assert "display-menu" in tm("list-keys", "-T", "prefix", "A")
+            tm("source-file", str(home / ".tmux.conf"))
+            # Also exercise the executable entry point used by plugin managers.
+            tm("bind-key", "A", "display-message", "already occupied")
+            tm("run-shell", f'"{base / "twigmux.tmux"}"')
+            assert "already occupied" in tm("list-keys", "-T", "prefix", "A")
+            assert tm("show-option", "-gqv", "@twigmux-active-key") == ""
+            tm("unbind-key", "A")
+            tm("unbind-key", "-q", "G")
+            tm("set-option", "-g", "@twigmux-key", "G")
+            tm("run-shell", f'"{base / "twigmux.tmux"}"')
+            assert "display-menu" in tm("list-keys", "-T", "prefix", "G")
+            tm("set-option", "-gu", "@twigmux-key")
+            tm("run-shell", f'"{base / "twigmux.tmux"}"')
+            assert tm("show-option", "-gqv", "@twigmux-active-key") == "A"
+            assert str(binary) in tm("show-environment", "-g", "TWIGMUX_BIN")
+            print("Plugin loaded twice, custom prefix, style and bindings preserved.", flush=True)
+        else:
+            tm("source-file", "-n", str(home / ".config/tmux/tmux.conf"))
+            assert tm("show-options", "-gv", "prefix") == "C-a"
+            assert tm("show-options", "-gv", "history-limit") == "50000"
         assert not "error" in tm("show-messages").lower()
         pid, master = pty.fork()
         if pid == 0:
@@ -213,7 +246,7 @@ out.with_suffix('.location').write_text(os.getcwd())
         wait(lambda: isc("%1"), "worktree selection")
         print("Arrow, Tab and worktree picker focus confirmed", flush=True)
         ttydata.clear()
-        run(sys.executable, base / "install", "--yes", "--configure", "--repo", repo)
+        run(binary, "install", "--yes", "--configure", "--repo", repo)
         shortcut(b"p")
         wait(lambda: b"filter" in ttydata, "project popup")
         time.sleep(0.17)
@@ -253,13 +286,25 @@ out.with_suffix('.location').write_text(os.getcwd())
             "Second split from a linked worktree picked up changed preferences and retained subfolder.",
             flush=True,
         )
-        shortcut(b"?")
-        wait(lambda: b"Press Ctrl+A" in ttydata, "help")
-        key(b"\r")
+        wait(lambda: current("#{pane_current_command}") == "zsh"
+             and current("#{pane_current_path}") == str(nested), "agent shell ready")
+        shortcut(b"D")
+        wait(lambda: (home / "devin.location").exists(), "Devin shortcut")
+        devin = Path((home / "devin.location").read_text().strip())
+        assert devin.name == "nested" and (devin / "README").is_file()
+        assert git("-C", devin, "branch", "--show-current").startswith("devin-")
+        assert git("-C", devin, "rev-parse", "HEAD") == git("-C", nested, "rev-parse", "HEAD")
+        assert json.loads((home / "devin.args").read_text()) == []
+        assert not (devin.parent / ".claude/settings.local.json").exists()
+        print("Devin split uses its own worktree and native CLI settings.", flush=True)
+        if not plugin:
+            shortcut(b"?")
+            wait(lambda: b"Press Ctrl+A" in ttydata, "help")
+            key(b"\r")
         time.sleep(0.3)
         shortcut(b"d")
         wait(lambda: not tm("list-clients"), "detach")
-        print("Help, detach and persistent branches verified", flush=True)
+        print("Detach and persistent branches verified", flush=True)
     except Exception:
         print(
             "panes",

@@ -1,6 +1,7 @@
   Press Ctrl+A, release, then press one key below.
 
   c   Codex in a new worktree     a   Claude Code in a new worktree
+  D   Devin in a new worktree (Shift+D)
   p   Choose project              w   Choose worktree or focus its pane
   n   New named worktree          g   Git status (q closes)
 

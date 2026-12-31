@@ -1,82 +1,54 @@
-# tmux-worktrees
+# twigmux
 
-Press **Ctrl+A**, release, then press **c** for Codex or **a** for Claude Code. Each shortcut opens a new pane on its own Git branch and worktree. Keep the original checkout free for your editor or dev server.
+**Parallel AI coding, just tmux.**
 
-**p** finds a project. **w** jumps back to a worktree and focuses its live pane when one exists. **?** opens the shortcut sheet.
+Open Codex, Claude Code or Devin in a new pane. Each agent gets its own Git branch and worktree from your current commit. Your uncommitted edits stay put.
 
-## Install
+twigmux adds one menu to your existing tmux setup. You keep your prefix, keybindings and status bar.
 
-For macOS with zsh, Git, tmux 3.3+, fzf, less and Python 3.11+. Install and sign in to the agent CLIs you use separately. No tmux plugins are needed.
+[![Pick a repo, open three agent panes and jump back to the original edit](docs/demo.gif)](docs/demo.mp4?raw=true)
 
-```sh
-brew install tmux fzf git python
-git clone git@github.com:zeyu2001/tmux-worktrees.git
-cd tmux-worktrees
-./install
-```
+[Watch the video](docs/demo.mp4?raw=true) · The demo runs each CLI with `--version` so you can see the branches without starting a chat.
 
-Choose your project locations, search depth and whether Apple Terminal should start tmux automatically. Review the detected projects before applying. Start a new server with `tmux` or reload an existing one with `tmux source-file ~/.config/tmux/tmux.conf`.
+## Quickstart
 
-The installer copies files to `~/.config/tmux` and backs up changed files under `~/.config/tmux/backups`. If you already have a `~/.tmux.conf`, it takes priority. Add `source-file ~/.config/tmux/tmux.conf` there to load these bindings. Optional auto-start adds a guarded block to `~/.zlogin`. It skips SSH, nested tmux and noninteractive commands.
+You'll need tmux 3.3+, Git, fzf and zsh. Sign in to whichever agent CLIs you use.
 
-## Choose projects
-
-Run **`./install --configure`** to change the picker without touching your keybindings. Answer **n** to “Keep these locations?” and enter one path per line. A primary Git checkout adds that repo. A folder of checkouts adds a search root. Press Enter on an empty line to finish. The picker reads the new list the next time you press **Ctrl+A p**.
-
-| Option | Meaning |
-|---|---|
-| `--root DIR` | Search this folder. Repeat for multiple locations. |
-| `--repo DIR` | Add one specific primary checkout. Repeat to build a shortlist. |
-| `--depth N` | Scan 1–6 levels below roots. The default of 2 finds both `~/Work/app` and `~/Work/team/app`. |
-| `--list` | Preview the full list without writing files. |
-| `--yes` | Apply without prompts. Omitted locations keep the saved selection, initially `~/Work`. |
-| `--auto-start` / `--no-auto-start` | Enable or disable Apple Terminal auto-start during a full install. |
-
-Passing any locations replaces the saved list. Use only `--repo` to show just the named checkouts.
+[Download the latest release](https://github.com/zeyu2001/twigmux/releases/latest), extract it, then run
 
 ```sh
-# Preview search results first.
-./install --list --root ~/Code --root "$HOME/Side Projects" --depth 3
-
-# Search two folders and include one extra repository.
-./install --configure --yes --root ~/Code --root "$HOME/Side Projects" --repo ~/src/tools
-
-# Or choose an explicit list.
-./install --configure --yes --repo ~/Code/app --repo ~/Code/api
+./twigmux install
 ```
 
-Locations stay in `~/.config/tmux/projects.json`. The file is local to your machine. The picker rescans on demand, merges duplicates, stops at Git checkouts and skips hidden directories, symlinks, `node_modules` and `*.worktrees` below each root. Linked worktrees belong in **w**. A missing folder is skipped until it returns.
+Enter the folder where you keep your repos. Start `tmux` or reload your tmux config.
 
-## Shortcuts
+Press your prefix (**Ctrl+B** by default), release it, then press **a**. In a Git repo, press **c** to start Codex. Otherwise, pick a project with **p** first.
 
-Press **Ctrl+A** first. Lowercase letters are intentional. Mouse selection and scrolling are enabled.
+| In the menu | What happens |
+| --- | --- |
+| `c` · `a` · `Shift+D` | Start Codex, Claude Code or Devin |
+| `p` | Pick a project |
+| `w` | Jump to a worktree or its open pane |
+| `n` | Create a named worktree |
 
-| Key | Action |
-|---|---|
-| `c` / `a` | New Codex / Claude Code worktree and pane |
-| `p` / `w` / `n` | Pick project / switch worktree / create named worktree |
-| Arrows / Tab | Select a pane / return to the previous pane |
-| `v` / `h` | Split left and right / top and bottom in the same directory |
-| `z` / `e` / Shift+arrows | Zoom / tile / resize |
-| `g` / `f` | Git status / search scrollback |
-| `t` / `1`–`9` / `b` | New window / select window / last window |
-| Space / `d` | Browse sessions / detach. Use `tmux attach` to return. |
-| `[` | Copy mode. Select with `v` and copy with `y`. macOS uses pbcopy. |
-| `x` / `r` / `?` | Confirm closing pane / reload / help |
+If `a` is taken, try `Shift+A`. To choose another key, put `set -g @twigmux-key G` before the plugin loads.
 
-## What a split shares
+## Why use this over [dmux](https://github.com/standardagents/dmux)?
 
-The branch starts at the current commit. For a repo at `~/Code/app`, checkouts live in `~/Code/app.worktrees/`. The launcher retains your relative subfolder if it exists there. Outside a repo, choose a project first. Closing an agent leaves a shell. Closing its pane leaves the branch and files in place.
+If you're in `src/api`, your agent opens in that subfolder in its own checkout. You talk to it in the pane and merge with Git as usual. Pick dmux if you'd like a dashboard to track agents, send a prompt to several at once or manage pull requests.
 
-The CLIs read their usual user settings. The helper passes selected model and reasoning preferences from local project settings, including Claude's `.claude/settings.local.json`. It checks project trust before reading Codex overrides. It never copies credentials, hooks, permission settings or environment files. Git supplies committed files, including project skills. Temporary conversation choices, uncommitted edits and installed dependencies stay with the original session or checkout. Worktrees share your system account, Git history and local services.
+<details>
+<summary>Setup options and worktree cleanup</summary>
 
-To remove a finished checkout, inspect `git worktree list` and its status first. Run `git worktree remove <path>` only for a clean checkout you no longer need. Its branch remains available.
+- On macOS, `brew install tmux git fzf` covers the terminal tools.
+- Prefer source? With Rust 1.85+ installed, run `git clone https://github.com/zeyu2001/twigmux.git` and then `./twigmux/install`.
+- Using TPM? Add `set -g @plugin 'zeyu2001/twigmux'` before TPM loads. This builds from source on first use.
+- Change the picker with `./twigmux install --configure ~/Code ~/Work/api`. It searches folders two levels deep and accepts individual repos.
+- The installer adds one `run-shell` line and backs up changed files in `~/.config/tmux/backups`. To manage your own dotfiles, load [twigmux.tmux](twigmux.tmux) directly with `run-shell ~/twigmux/twigmux.tmux` instead.
+- Want the full Ctrl+A setup and [direct shortcuts](tmux/keys.txt)? Run `./twigmux install --full`. This replaces `~/.config/tmux/tmux.conf`.
+- Agents use their usual settings. twigmux also passes selected model preferences for Claude Code and trusted Codex projects. It doesn't copy credentials or untracked files.
+- Closing a pane keeps the worktree. Check `git worktree list`, then run `git worktree remove <path>` when you're done. The branch stays.
 
-## Test
+</details>
 
-```sh
-python3 -B tests/test_setup.py
-python3 -B tests/shortcuts.py
-```
-
-Both use temporary homes and repositories. The shortcut test drives a private tmux server through a pseudo-terminal and substitutes local stubs for both agents.
+[Changelog](CHANGELOG.md) · [Development and tests](CONTRIBUTING.md)

@@ -35,6 +35,9 @@ out.with_suffix('.args').write_text(json.dumps(sys.argv[1:]))
 out.with_suffix('.location').write_text(os.getcwd())
 """)
         stub.chmod(0o700)
+    # Isolate the fixture from system-wide prompts (e.g. Ubuntu's compinit).
+    # The temporary home still loads its own zshrc, including the agent stubs.
+    (home / ".zshenv").write_text("unsetopt GLOBAL_RCS\n")
     (home / ".zshrc").write_text('PROMPT="ok> "\nexport PATH="$HOME/tools:$TOOLS_PATH"\n')
     os.environ.update(
         HOME=tmp,

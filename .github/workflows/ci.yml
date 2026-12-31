@@ -43,7 +43,8 @@ jobs:
         include:
           - os: macos-15
             target: aarch64-apple-darwin
-          - os: macos-15-intel
+          # Use the ARM image's bottled tmux/fzf and run the Intel helper under Rosetta.
+          - os: macos-15
             target: x86_64-apple-darwin
           - os: ubuntu-24.04
             target: x86_64-unknown-linux-gnu
@@ -70,9 +71,18 @@ jobs:
         run: |
           rustup toolchain install stable --profile minimal
           export RUSTUP_TOOLCHAIN=stable
-          rustc -vV | grep -Fx "host: $TARGET"
-          cargo test --locked --all-targets
-          ./install --build
+          if [ "$TARGET" = x86_64-apple-darwin ]; then
+            rustup target add "$TARGET"
+            cargo test --locked --all-targets --target "$TARGET"
+            cargo build --locked --release --target "$TARGET"
+            mkdir -p target/release
+            cp "target/$TARGET/release/twigmux" target/release/
+            lipo target/release/twigmux -verify_arch x86_64
+          else
+            rustc -vV | grep -Fx "host: $TARGET"
+            cargo test --locked --all-targets
+            ./install --build
+          fi
           target/release/twigmux --version
           python3 -B tests/test_setup.py
       - name: Exercise plugin and full preset in tmux

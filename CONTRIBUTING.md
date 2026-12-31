@@ -19,4 +19,4 @@ The shortcut tests drive a real tmux client on a private socket. They use tempor
 
 Update the package version in Cargo.toml, regenerate Cargo.lock with `cargo check`, and add a changelog entry. After CI passes on main, push an annotated tag matching the package version, such as `v0.1.0`.
 
-CI verifies the tag, tests each native build and installs the packed binary into a temporary home. The publish job uploads all three archives and SHA256SUMS to GitHub Releases. Only this job has write access.
+CI verifies the tag, tests the three builds (Intel macOS under Rosetta) and installs the packed binary into a temporary home. The publish job uploads all three archives and SHA256SUMS to GitHub Releases. Only this job has write access.

@@ -1,0 +1,315 @@
+#!/usr/bin/env python3
+"""Project picker and native worktree switching for tmux."""
+
+import hashlib
+import json
+import os
+import re
+import secrets
+import subprocess as sp
+import sys
+import time
+import tomllib
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import projects
+
+HOME = Path.home()
+ACTION = sys.argv[1] if len(sys.argv) > 1 else "help"
+SOCKET, _, NUMBER = os.environ.get("TMUX", ",,").rsplit(",", 2)
+SESSION = "$" + NUMBER
+TMUX = ["tmux", "-S", SOCKET]
+GIT = "git"
+os.umask(0o077)
+
+
+def run(*args):
+    result = sp.run(args, capture_output=True, text=True)
+    if result.returncode:
+        raise ValueError(result.stderr.strip()[:450] or "Command failed.")
+    return result.stdout.rstrip("\n")
+
+
+def clean(s):
+    return "".join(c if c.isprintable() else " " for c in str(s))
+
+
+def label(s):
+    return re.sub("[^a-zA-Z0-9_-]+", "-", s).strip("-") or "work"
+
+
+def choose(options, prompt):
+    if not options:
+        raise ValueError("No matching checkouts found.")
+    rows = [f"{i:2}  {clean(description)}" for i, (description, _) in enumerate(options, 1)]
+    cmd = [
+        "fzf",
+        "--layout=reverse",
+        "--no-multi",
+        "--info=inline",
+        "--prompt",
+        prompt + " > ",
+        "--header",
+        "Type to filter    Enter to open    Esc to cancel",
+    ]
+    env = {k: v for k, v in os.environ.items() if not k.startswith("FZF_DEFAULT_")}
+    result = sp.run(cmd, input="\n".join(rows) + "\n", stdout=sp.PIPE, text=True, env=env)
+    if result.returncode in (1, 130):
+        sys.exit(0)
+    if result.returncode or not result.stdout:
+        raise ValueError("The picker could not open.")
+    return options[rows.index(result.stdout.rstrip("\n"))][1]
+
+
+def worktrees(path):
+    listing = run(GIT, "-C", path, "worktree", "list", "--porcelain", "-z")
+    result = []
+    for block in listing.split("\0\0"):
+        fields = {}
+        for entry in block.split("\0"):
+            k, _, v = entry.partition(" ")
+            fields[k] = v
+        if "worktree" not in fields or "bare" in fields or "prunable" in fields:
+            continue
+        p = Path(fields["worktree"]).resolve()
+        if p.is_dir():
+            result.append(
+                (
+                    p,
+                    fields.get("branch", "").removeprefix("refs/heads/")
+                    or "detached-" + fields.get("HEAD", "")[:8],
+                )
+            )
+    return result
+
+
+def open_checkout(path, main, branch):
+    # Focus an existing agent or shell, even if it has cd'd into a subfolder.
+    for row in run(
+        *TMUX, "list-panes", "-a", "-F", "#{pane_id}\t#{pane_current_path}"
+    ).splitlines():
+        pane, _, cwd = row.partition("\t")
+        if not cwd or not Path(cwd).is_relative_to(path):
+            continue
+        if Path(cwd) != path:
+            try:
+                if Path(run(GIT, "-C", cwd, "rev-parse", "--show-toplevel")).resolve() != path:
+                    continue
+            except ValueError:
+                continue
+        run(*TMUX, "switch-client", "-c", CLIENT, "-t", pane)
+        return
+    # Match the directory, even after the branch changes. Leave existing sessions alone.
+    key = hashlib.sha256(os.fsencode(path)).hexdigest()
+    records = run(
+        *TMUX, "list-sessions", "-F", "#{session_id}\t#{@checkout_key}\t#{session_path}"
+    ).splitlines()
+    target = None
+    for row in records:
+        fields = row.split("\t", 2)
+        if len(fields) != 3:
+            continue
+        sid, saved, source = fields
+        if saved == key or (not saved and Path(source).resolve() == path):
+            target = sid
+            break
+    if not target:
+        name = label(main.name)[:18] + "-" + label(branch)[:22] + "-" + key[:5]
+        target = run(
+            *TMUX, "new-session", "-d", "-P", "-F", "#{session_id}", "-c", path, "-s", name
+        )
+        run(*TMUX, "set-option", "-t", target, "@checkout_key", key)
+    if target != SESSION:
+        run(*TMUX, "switch-client", "-c", CLIENT, "-t", target)
+
+
+def project_picker():
+    return choose(projects.options(), "Project")
+
+
+def settings(folder, name):
+    # Only ordinary files inside the expected config directory. Never source a file.
+    p = folder / name
+    try:
+        if (
+            folder.is_symlink()
+            or p.is_symlink()
+            or not p.is_file()
+            or p.stat().st_size > 1024 * 1024
+        ):
+            return {}
+        with p.open("rb") as f:
+            data = tomllib.load(f) if name.endswith(".toml") else json.load(f)
+        return data if isinstance(data, dict) else {}
+    except (ValueError, OSError, RecursionError):
+        print("Skipped unreadable settings:", clean(p), flush=True)
+        return {}
+
+
+def agent_args(agent, base, current, destination):
+    # Let each CLI read its own user config and the new checkout as usual.
+    # Add only local preferences missing from Git. Never pass hooks, access
+    # rules, credentials, or arbitrary environment and provider overrides.
+    codex = agent == "codex"
+    folder = ".codex" if codex else ".claude"
+    files = ["config.toml"] if codex else ["settings.json", "settings.local.json"]
+    if codex:
+        user = settings(Path(os.environ.get("CODEX_HOME") or HOME / ".codex"), "config.toml")
+        projects = user.get("projects", {})
+        if not isinstance(projects, dict):
+            return []
+        for root in dict.fromkeys([current, base]):
+            if str(root) in projects:
+                entry = projects[str(root)]
+                if not isinstance(entry, dict) or entry.get("trust_level") != "trusted":
+                    return []
+                break
+        else:
+            return []
+
+    overrides = {}
+    for name in files:
+        target = settings(destination / folder, name)
+        source = settings(current / folder, name)
+        # A second split from a linked checkout can still use the main
+        # checkout's ignored settings. Don't borrow another branch's tracked file.
+        if current != base and (base / folder / name).is_file():
+            check = sp.run(
+                [GIT, "-C", base, "ls-files", "--error-unmatch", "--", folder + "/" + name],
+                stdout=sp.DEVNULL,
+                stderr=sp.DEVNULL,
+            )
+            if check.returncode == 1:
+                source = {**settings(base / folder, name), **source}
+        for key in target:
+            overrides.pop(key, None)
+        overrides.update({k: v for k, v in source.items() if target.get(k) != v})
+
+    valid = {}
+    allowed = (
+        {
+            "model_reasoning_effort",
+            "plan_mode_reasoning_effort",
+            "model_reasoning_summary",
+            "model_verbosity",
+            "service_tier",
+        }
+        if codex
+        else {"effortLevel", "outputStyle", "language"}
+    )
+    for k, v in overrides.items():
+        if (
+            k == "model"
+            and isinstance(v, str)
+            and re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9_./:\[\]+-]{0,150}", v)
+        ):
+            valid[k] = v
+        elif (
+            k in allowed
+            and isinstance(v, str)
+            and re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9 ._-]{0,60}", v)
+        ):
+            valid[k] = v
+        elif not codex and k == "alwaysThinkingEnabled" and isinstance(v, bool):
+            valid[k] = v
+    if not codex:
+        return ["--settings", json.dumps(valid)] if valid else []
+    args = ["--model", valid.pop("model")] if "model" in valid else []
+    for k, v in valid.items():
+        args.extend(["-c", k + "=" + json.dumps(v)])
+    return args
+
+
+def main():
+    global CLIENT
+    if ACTION == "list":
+        for path in projects.scan(projects.read()):
+            print(path)
+        return
+    if ACTION not in ("codex", "claude", "create", "switch", "projects"):
+        raise ValueError("Usage: worktrees {projects|list|switch|create|codex|claude}")
+    agent = ACTION in ("codex", "claude")
+    if not agent:
+        if not SOCKET.startswith("/") or not NUMBER.isdigit():
+            raise ValueError("Open this menu from a tmux client.")
+        clients = run(*TMUX, "list-clients", "-t", SESSION, "-F", "#{client_tty}").splitlines()
+        if len(clients) != 1:
+            raise ValueError("Use this picker with one client attached to this session.")
+        CLIENT = clients[0]
+    if ACTION == "projects":
+        selected = project_picker()
+        entries = worktrees(selected)
+        if not entries:
+            raise ValueError("There are no available checkouts.")
+        open_checkout(
+            selected.resolve(),
+            entries[0][0],
+            next(b for p, b in entries if p == selected.resolve()),
+        )
+        return
+    try:
+        current = Path(run(GIT, "rev-parse", "--show-toplevel")).resolve()
+        relative = Path.cwd().relative_to(current)
+    except ValueError:
+        current = project_picker()
+        relative = Path(".")
+    os.chdir(current)
+    entries = worktrees(current)
+    if not entries:
+        raise ValueError("There are no available checkouts.")
+    base = entries[0][0]
+    if ACTION == "switch":
+        options = [(f"{'*' if p == current else ' '} {b}    {p}", (p, b)) for p, b in entries]
+        path, branch = choose(options, "Worktree")
+    elif ACTION == "create" or agent:
+        if agent:
+            branch = ACTION + "-" + time.strftime("%Y%m%d-%H%M%S") + "-" + secrets.token_hex(2)
+        else:
+            print("New worktree from the current HEAD of", clean(current.name))
+            print("Use a new branch name. Leave it blank to cancel.\n")
+            branch = input("Branch > ").strip()
+        if not branch:
+            return
+        if branch.startswith("-") or not re.fullmatch(r"[a-zA-Z0-9_][a-zA-Z0-9_./-]*", branch):
+            raise ValueError("Use letters, numbers, dashes, underscores, dots and slashes.")
+        run(GIT, "check-ref-format", "--branch", branch)
+        parent = base.parent / (base.name + ".worktrees")
+        path = parent / branch.replace("/", "-")
+        if parent.is_symlink() or path.is_symlink() or path.exists():
+            raise ValueError("Destination already exists or is a link. Choose another name.")
+        commit = run(GIT, "rev-parse", "--verify", "HEAD^{commit}")
+        print("Creating", clean(branch), "from", commit[:9], flush=True)
+        run(GIT, "worktree", "add", "--no-track", "-b", branch, str(path), commit)
+        if agent:
+            args = agent_args(ACTION, base, current, path)
+            # Keep the same subfolder for nested skills and project instructions.
+            start = path / relative
+            if not start.is_dir() or start.resolve() != start:
+                start = path
+            os.chdir(start)
+            os.environ["PWD"] = str(start)
+            print("Worktree:", clean(path), flush=True)
+            command = {
+                "codex": 'if command -v codex >/dev/null; then codex "$@"; elif command -v fnm >/dev/null; then fnm exec --using default codex "$@"; else echo "Install Codex CLI to use this shortcut."; fi',
+                "claude": 'claude "$@"',
+            }[ACTION]
+            os.execl("/bin/zsh", "zsh", "-lic", command + "; exec /bin/zsh -i", "tmux-agent", *args)
+    else:
+        raise ValueError("Unknown action.")
+    open_checkout(path, base, branch)
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except (KeyboardInterrupt, EOFError):
+        pass
+    except (OSError, ValueError, StopIteration) as exc:
+        print(clean(exc) or "Could not find a matching working tree.")
+        if ACTION == "list" or not sys.stdin.isatty():
+            sys.exit(1)
+        try:
+            input("Press Enter to close.")
+        except (EOFError, KeyboardInterrupt):
+            pass

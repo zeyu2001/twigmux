@@ -1,0 +1,19 @@
+  Press Ctrl+A, release, then press one key below.
+
+  c   Codex in a new worktree     a   Claude Code in a new worktree
+  p   Choose project              w   Choose worktree or focus its pane
+  n   New named worktree          g   Git status (q closes)
+
+  Arrows   Switch panes           Tab   Previous pane
+  v or |   Split left/right       h or -   Split top/bottom
+  Shift+arrows   Resize           e   Even layout
+  z   Zoom / unzoom               x   Close pane (confirm)
+
+  t   New terminal window         1-9   Select window
+  b   Previous window             Space   Sessions and windows
+  f   Find in scrollback          d   Detach (tmux attach to return)
+  [   Copy mode, then v to select and y to copy. Mouse drag also copies.
+  r   Reload config               Ctrl+A twice   Send a literal Ctrl+A
+
+  Agents start at the current commit. Branches stay when panes close.
+  In pickers, type to filter, press Enter to open or Esc to cancel.

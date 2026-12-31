@@ -1,0 +1,265 @@
+#!/usr/bin/env python3
+"""Install the tmux configuration and set this machine's project locations."""
+
+import argparse
+import json
+import os
+import shutil
+import sys
+import tempfile
+import time
+from pathlib import Path
+
+if sys.version_info < (3, 11):
+    sys.exit("Python 3.11+ required. On macOS run brew install python and check PATH.")
+sys.dont_write_bytecode = True
+SOURCE = Path(__file__).resolve().parent / "tmux"
+sys.path.insert(0, str(SOURCE))
+import projects
+
+HOME = Path.home()
+DEST = projects.CONFIG.parent
+LOGIN = HOME / ".zlogin"
+START = "# >>> tmux-worktrees >>>"
+END = "# <<< tmux-worktrees <<<"
+AUTO = (SOURCE / "terminal.zsh").read_text().strip()
+BACKUP = DEST / "backups" / time.strftime("%Y%m%d-%H%M%S")
+os.umask(0o077)
+
+
+def parse():
+    p = argparse.ArgumentParser(description=__doc__)
+    p.add_argument(
+        "--root", action="append", metavar="DIR", help="search a folder for repos (repeatable)"
+    )
+    p.add_argument(
+        "--repo", action="append", metavar="DIR", help="include a specific checkout (repeatable)"
+    )
+    p.add_argument(
+        "--depth",
+        type=int,
+        choices=range(1, 7),
+        help="search this many levels below each root (default 2)",
+    )
+    p.add_argument("--configure", action="store_true", help="change only project locations")
+    p.add_argument(
+        "--list", action="store_true", help="preview discovered projects without changing files"
+    )
+    p.add_argument(
+        "--auto-start",
+        action=argparse.BooleanOptionalAction,
+        default=None,
+        help="start tmux in new Apple Terminal tabs",
+    )
+    p.add_argument(
+        "-y",
+        "--yes",
+        action="store_true",
+        help="skip questions, keeping existing defaults where unspecified",
+    )
+    args = p.parse_args()
+    if args.configure and args.auto_start is not None:
+        p.error("Run without --configure to change terminal startup.")
+    return args
+
+
+def yes(question, default):
+    prompt = " [Y/n] " if default else " [y/N] "
+    while True:
+        value = input(question + prompt).strip().lower()
+        if not value:
+            return default
+        if value in {"y", "yes", "n", "no"}:
+            return value.startswith("y")
+
+
+def path_value(value, repo):
+    path = projects.location(value)
+    if not path.is_dir():
+        raise ValueError(f"Directory not found: {path}")
+    if repo and not projects.checkout(path):
+        raise ValueError(f"Expected a primary Git checkout at {path}.")
+    return projects.compact(path)
+
+
+def ask_paths(current):
+    print("Where should Ctrl+A p look for projects?")
+    print("Search folders:", ", ".join(current["roots"]) or "(none)")
+    print("Individual repos:", ", ".join(current["repos"]) or "(none)")
+    existing = any(projects.location(p).is_dir() for p in current["roots"] + current["repos"])
+    default = "k" if existing else "r"
+    while True:
+        choice = input(f"[k]eep, [a]dd locations or [r]eplace [{default}]: ").strip().lower()
+        choice = choice or default
+        if choice in {"k", "keep", "y", "yes"}:
+            return current
+        if choice in {"a", "add"}:
+            result = {key: list(current[key]) for key in ("roots", "repos")}
+            break
+        if choice in {"r", "replace", "n", "no"}:
+            result = {"roots": [], "repos": []}
+            break
+        print("Enter k, a or r.")
+    print("Enter one path at a time, without quotes. Spaces and ~/ are fine.")
+    print("A Git checkout adds just that project. Other folders are searched for repos.")
+    while True:
+        raw = input("Folder or repo (Enter to finish): ").strip()
+        if not raw:
+            if result["roots"] or result["repos"]:
+                return result
+            print("Choose at least one location.")
+            continue
+        try:
+            name = path_value(raw, False)
+            key = "repos" if projects.checkout(projects.location(name)) else "roots"
+            if name not in result[key]:
+                result[key].append(name)
+        except (ValueError, RuntimeError) as exc:
+            print(exc)
+
+
+def selection(args, interactive):
+    if args.root or args.repo:
+        result = {
+            "roots": list(dict.fromkeys(path_value(v, False) for v in args.root or [])),
+            "repos": list(dict.fromkeys(path_value(v, True) for v in args.repo or [])),
+            "depth": args.depth or 2,
+        }
+    else:
+        result = projects.read()
+        if interactive:
+            result.update(ask_paths(result))
+        if args.depth:
+            result["depth"] = args.depth
+    if interactive and result["roots"] and not args.depth:
+        while True:
+            value = input(f"Search depth (1 to 6) [{result['depth']}]: ").strip()
+            if not value:
+                break
+            if value in {"1", "2", "3", "4", "5", "6"}:
+                result["depth"] = int(value)
+                break
+            print("Enter a depth from 1 to 6.")
+    return projects.validate(result)
+
+
+def startup(enable):
+    # Recognize the old standalone snippet too, so an upgrade cannot start tmux twice.
+    original = LOGIN.read_text() if LOGIN.exists() else ""
+    if original.count(START) != original.count(END) or original.count(START) > 1:
+        raise ValueError(f"Check the tmux markers in {LOGIN}.")
+    block = f"{START}\n{AUTO}\n{END}\n"
+    if START in original:
+        before, rest = original.split(START, 1)
+        if END not in rest:
+            raise ValueError("Unexpected login marker order")
+        after = rest.split(END, 1)[1].removeprefix("\n")
+        return before + (block if enable else "") + after
+    if AUTO in original:
+        return original if enable else original.replace(AUTO + "\n", "", 1).replace(AUTO, "", 1)
+    if not enable:
+        return original
+    return original + ("" if not original or original.endswith("\n") else "\n") + block
+
+
+def files(args, settings, interactive):
+    result = {projects.CONFIG: (json.dumps(settings, indent=2, ensure_ascii=False) + "\n", 0o600)}
+    if args.configure:
+        return result
+    missing = [name for name in ("tmux", "fzf", "git", "less") if not shutil.which(name)]
+    if not os.access("/bin/zsh", os.X_OK):
+        missing.append("/bin/zsh")
+    if missing:
+        raise ValueError("Missing tools: " + ", ".join(missing))
+    for name in ("tmux.conf", "worktrees", "keys.txt", "projects.py"):
+        content = (SOURCE / name).read_text()
+        if name == "worktrees":
+            python = sys.executable
+            if any(c.isspace() for c in python):
+                raise ValueError("Use a Python interpreter with no spaces in its path.")
+            content = f"#!{python} -IB\n" + content.split("\n", 1)[1]
+        result[DEST / name] = (content, 0o700 if name == "worktrees" else 0o600)
+    enable = args.auto_start
+    if interactive and enable is None and sys.platform == "darwin":
+        enable = yes(
+            "Start tmux automatically in Apple Terminal?",
+            LOGIN.exists() and AUTO in LOGIN.read_text(),
+        )
+    if enable is not None:
+        if LOGIN.is_symlink():
+            raise ValueError(f"Manage the symlinked {LOGIN} manually.")
+        content = startup(enable)
+        if LOGIN.exists() or content:
+            result[LOGIN] = (content, None)
+    return result
+
+
+def apply(plan):
+    changed = {}
+    for p, (text, mode) in plan.items():
+        if p.is_symlink() or (p.exists() and not p.is_file()):
+            raise ValueError(f"Refusing to replace {p}.")
+        old = p.read_bytes() if p.exists() else None
+        perm = (p.stat().st_mode & 0o777) if p.exists() else 0o600
+        if old != text.encode() or (mode and mode != perm):
+            changed[p] = (text.encode(), mode or perm, old)
+    if not changed:
+        print("Already up to date.")
+        return
+    DEST.mkdir(parents=True, exist_ok=True)
+    saved = [p for p, (_, _, old) in changed.items() if old is not None]
+    if saved:
+        if BACKUP.parent.is_symlink():
+            raise ValueError("Check the backup directory.")
+        BACKUP.parent.mkdir(exist_ok=True)
+        backup = Path(tempfile.mkdtemp(prefix=BACKUP.name + "-", dir=BACKUP.parent))
+        for p in saved:
+            shutil.copy2(p, backup / p.name)
+        print("Backup:", backup)
+    for p, (data, mode, old) in changed.items():
+        with tempfile.NamedTemporaryFile(dir=p.parent, delete=False) as stage:
+            stage.write(data)
+            os.fchmod(stage.fileno(), mode)
+        tmp = Path(stage.name)
+        try:
+            if p.is_symlink() or (p.read_bytes() if p.exists() else None) != old:
+                raise ValueError(f"File changed while installing: {p}.")
+            os.replace(tmp, p)
+        finally:
+            tmp.unlink(missing_ok=True)
+        print("Updated", p)
+
+
+def main():
+    args = parse()
+    interactive = not (args.yes or args.list) and sys.stdin.isatty()
+    if not (interactive or args.yes or args.list):
+        sys.exit("Pass --yes for a noninteractive setup.")
+    config = selection(args, interactive)
+    found = projects.scan(config)
+    print(f"{len(found)} projects found")
+    for p in found if args.list else found[:6]:
+        print(" ", projects.compact(p))
+    if args.list:
+        return
+    if not found:
+        print("No matches yet. You can add repos later with ./install --configure.")
+    plan = files(args, config, interactive)
+    if interactive and not yes("Apply these settings?", True):
+        return
+    apply(plan)
+    print("Project changes apply the next time you press Ctrl+A then P.")
+    if not args.configure:
+        if (HOME / ".tmux.conf").exists():
+            print("Your ~/.tmux.conf takes priority. To use these bindings, add this line to it:")
+            print("source-file ~/.config/tmux/tmux.conf")
+        print("For a running server: tmux source-file ~/.config/tmux/tmux.conf")
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except (KeyboardInterrupt, EOFError):
+        sys.exit("Cancelled.")
+    except (OSError, RuntimeError, ValueError) as e:
+        sys.exit(str(e))

@@ -90,6 +90,43 @@ class Setup(unittest.TestCase):
         self.assertEqual(self.projects(), {str(a)})
         self.assertFalse((self.dest / "tmux.conf").exists())
 
+    def test_full_includes_menu_and_direct_shortcuts(self):
+        message = self.install("--full")
+        self.assertIn("Ctrl+A then Shift+A", message)
+        self.assertIn("Shift+A", (self.dest / "keys.txt").read_text())
+        config = (self.dest / "tmux.conf").read_text()
+        self.assertEqual(config.count("twigmux.tmux"), 1)
+        self.assertLess(config.index("bind a "), config.index("twigmux.tmux"))
+        self.assertTrue(os.access(self.dest / "twigmux/twigmux.tmux", os.X_OK))
+        version = self.run_tool(BIN, "--version")
+        for launcher in ("worktrees", "twigmux/worktrees"):
+            self.assertEqual(self.run_tool(self.dest / launcher, "--version"), version)
+        self.assertIn("Already up to date", self.install("--full"))
+        self.assertIn("Already up to date", self.install())
+
+    def test_upgrade_full_and_keep_custom_config(self):
+        self.dest.mkdir(parents=True)
+        config = self.dest / "tmux.conf"
+        original = "set -g prefix C-a\nbind a display-message claude\n# local edit\n"
+        config.write_text(original)
+        self.install()
+        self.assertTrue(config.read_text().startswith(original))
+        self.assertEqual(config.read_text().count("twigmux.tmux"), 1)
+        self.install("--full")
+        self.assertEqual(config.read_text().count("twigmux.tmux"), 1)
+        self.assertIn("Already up to date", self.install("--full"))
+
+    def test_full_keeps_one_loader_with_legacy_config(self):
+        legacy = self.home / ".tmux.conf"
+        legacy.write_text("# keep this\n")
+        self.install()
+        self.assertIn("twigmux.tmux", legacy.read_text())
+        self.install("--full")
+        self.assertEqual(legacy.read_text(), "# keep this\nsource-file ~/.config/tmux/tmux.conf\n")
+        self.assertIn("Already up to date", self.install())
+        self.assertIn("Already up to date", self.install("--full"))
+        self.assertEqual((self.dest / "tmux.conf").read_text().count("twigmux.tmux"), 1)
+
     def test_interactive_paths_and_cancellation(self):
         old = self.repo("Work/old")
         a = self.repo("New folder/group/nested")

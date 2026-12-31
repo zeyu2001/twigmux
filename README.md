@@ -4,7 +4,7 @@
 
 Open Codex, Claude Code or Devin in a new pane. Each agent gets its own Git branch and worktree from your current commit. Your uncommitted edits stay put.
 
-twigmux adds one menu to your existing tmux setup. You keep your prefix, keybindings and status bar.
+Every install includes the twigmux menu. By default, you keep your prefix, keybindings and status bar. The optional `--full` preset adds direct shortcuts and sets your prefix to **Ctrl+A**.
 
 [![Pick a repo, open three agent panes and jump back to the original edit](docs/demo.gif)](docs/demo.mp4?raw=true)
 
@@ -22,7 +22,16 @@ You'll need tmux 3.3+, Git, fzf and zsh. Sign in to whichever agent CLIs you use
 
 Enter the folder where you keep your repos. Start `tmux` or reload your tmux config.
 
-Press your prefix (**Ctrl+B** by default), release it, then press **a**. In a Git repo, press **c** to start Codex. Otherwise, pick a project with **p** first.
+## Open the menu
+
+Press the prefix, release it, then press the menu key.
+
+| Install | Open the menu | What changes |
+| --- | --- | --- |
+| `./twigmux install` | Your prefix (usually **Ctrl+B**), then **a** | Keeps your tmux setup. Uses **Shift+A** if **a** is taken. |
+| `./twigmux install --full` | **Ctrl+A**, then **Shift+A** | Includes the same menu and [direct shortcuts](tmux/keys.txt). Backs up and replaces `~/.config/tmux/tmux.conf`. |
+
+In a Git repo, press **c** in the menu to start Codex. Otherwise, pick a project with **p** first.
 
 | In the menu | What happens |
 | --- | --- |
@@ -31,7 +40,11 @@ Press your prefix (**Ctrl+B** by default), release it, then press **a**. In a Gi
 | `w` | Jump to a worktree or its open pane |
 | `n` | Create a named worktree |
 
-If `a` is taken, try `Shift+A`. To choose another key, put `set -g @twigmux-key G` before the plugin loads.
+With `--full`, you can also press **Ctrl+A** followed by any key in the table to skip the menu. Lowercase **a** launches Claude Code, **Shift+A** opens the menu, and **?** shows the shortcut guide.
+
+To choose a different menu key, put `set -g @twigmux-key G` before the plugin loads. To see the active key, run `tmux show-option -gqv @twigmux-active-key`.
+
+**Upgrading from v0.1.0?** Run `./twigmux install --full` with the new binary for the updated preset and guide. If you customized the old preset, run `./twigmux install` to add the menu while keeping your edits. Reload your config with **Ctrl+A**, then **r**.
 
 ## Why twigmux over [dmux](https://github.com/standardagents/dmux)?
 
@@ -53,7 +66,6 @@ If you already live in tmux, launching a coding agent should feel as natural as 
 - Using TPM? Add `set -g @plugin 'zeyu2001/twigmux'` before TPM loads. This builds from source on first use.
 - Change the picker with `./twigmux install --configure ~/Code ~/Work/api`. It searches folders two levels deep and accepts individual repos.
 - The installer adds one `run-shell` line and backs up changed files in `~/.config/tmux/backups`. To manage your own dotfiles, load [twigmux.tmux](twigmux.tmux) directly with `run-shell ~/twigmux/twigmux.tmux` instead.
-- Want the full Ctrl+A setup and [direct shortcuts](tmux/keys.txt)? Run `./twigmux install --full`. This replaces `~/.config/tmux/tmux.conf`.
 - Agents use their usual settings. twigmux also passes selected model preferences for Claude Code and trusted Codex projects. It doesn't copy credentials or untracked files.
 - Closing a pane keeps the worktree. Check `git worktree list`, then run `git worktree remove <path>` when you're done. The branch stays.
 

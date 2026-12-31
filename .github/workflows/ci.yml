@@ -135,7 +135,9 @@ jobs:
           cat > notes.md <<'EOF'
           Download the archive for your Mac (Apple Silicon or Intel) or Linux x86_64. Extract it and run `./twigmux install`. The binary includes the plugin and does not require Rust.
 
-          Use `./twigmux install --full` for the Ctrl+A preset. See the [changelog](https://github.com/zeyu2001/twigmux/blob/main/CHANGELOG.md) for changes.
+          Every install includes the menu. Press your prefix, then **a** (or **Shift+A** if **a** is taken).
+
+          For the Ctrl+A preset and direct shortcuts, use `./twigmux install --full`. It backs up and replaces `~/.config/tmux/tmux.conf`. Press **Ctrl+A**, then **Shift+A** for the menu, lowercase **a** for Claude Code or **?** for help. See the [changelog](https://github.com/zeyu2001/twigmux/blob/main/CHANGELOG.md) for changes.
           EOF
           gh release create "$GITHUB_REF_NAME" --verify-tag --title "twigmux $GITHUB_REF_NAME" \
             --notes-file notes.md "$@" SHA256SUMS

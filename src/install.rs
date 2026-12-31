@@ -15,6 +15,12 @@ use std::{
 const PLUGIN: &str = include_str!("../twigmux.tmux");
 const LOAD: &str = r#"run-shell '"$HOME/.config/tmux/twigmux/twigmux.tmux"'"#;
 const FULL: &str = include_str!("../tmux/tmux.conf");
+const SOURCE_FULL: &str = "source-file ~/.config/tmux/tmux.conf";
+// Keep the original preset's command path working in already-open panes.
+// Menu actions and direct shortcuts always run the same installed binary.
+const SHORTCUT: &str = r#"#!/bin/sh
+exec "$HOME/.config/tmux/twigmux/worktrees" "$@"
+"#;
 const AUTO: &str = include_str!("../tmux/terminal.zsh");
 // Keep existing login markers so an upgrade won't start tmux twice.
 const START: &str = "# >>> tmux-worktrees >>>";
@@ -27,7 +33,7 @@ const END: &str = "# <<< tmux-worktrees <<<";
 pub(crate) struct Args {
     #[arg(value_name = "DIR")]
     paths: Vec<String>,
-    /// Install the complete Ctrl+A configuration instead of the plugin
+    /// Include the Ctrl+A preset and direct shortcuts. Ctrl+A then Shift+A opens the menu
     #[arg(long, conflicts_with_all=["configure","list"])]
     full: bool,
     /// Change only the project list
@@ -210,37 +216,55 @@ fn plan(args: &Args, projects: &Projects, config: &Path) -> Result<Vec<Change>> 
         });
         ensure!(found, "Install {name} before running twigmux.");
     }
-    let executable = fs::read(env::current_exe()?)?;
+    let dir = base.join("twigmux");
+    ensure!(!dir.is_symlink(), "Check the plugin directory.");
+    add(
+        dir.join("worktrees"),
+        fs::read(env::current_exe()?)?,
+        Some(0o700),
+    )?;
+    add(
+        dir.join("twigmux.tmux"),
+        PLUGIN.as_bytes().to_vec(),
+        Some(0o700),
+    )?;
+    let full = base.join("tmux.conf");
     let existing = String::from_utf8(read(config)?.unwrap_or_default())?;
+    let sources_full = config != full && existing.lines().any(|s| s.trim() == SOURCE_FULL);
     if args.full {
-        add(base.join("worktrees"), executable, Some(0o700))?;
+        add(
+            base.join("worktrees"),
+            SHORTCUT.as_bytes().to_vec(),
+            Some(0o700),
+        )?;
         add(
             base.join("keys.txt"),
             include_bytes!("../tmux/keys.txt").to_vec(),
             Some(0o600),
         )?;
-        let full = base.join("tmux.conf");
-        add(full.clone(), FULL.as_bytes().to_vec(), Some(0o600))?;
+        // Load after binding lowercase a to Claude so the menu selects Shift+A.
+        add(
+            full.clone(),
+            append(FULL, &format!("{LOAD}\n")).into_bytes(),
+            Some(0o600),
+        )?;
         if full != config {
-            let source = "source-file ~/.config/tmux/tmux.conf";
-            let updated = existing.replace(&format!("{LOAD}\n"), "");
-            let updated = if updated.lines().any(|s| s.trim() == source) {
+            let updated: String = existing
+                .split_inclusive('\n')
+                .filter(|s| s.trim() != LOAD)
+                .collect();
+            let updated = if sources_full {
                 updated
             } else {
-                append(&updated, &format!("{source}\n"))
+                append(&updated, &format!("{SOURCE_FULL}\n"))
             };
             add(config.to_owned(), updated.into_bytes(), None)?;
         }
     } else {
-        let dir = base.join("twigmux");
-        ensure!(!dir.is_symlink(), "Check the plugin directory.");
-        add(dir.join("worktrees"), executable, Some(0o700))?;
-        add(
-            dir.join("twigmux.tmux"),
-            PLUGIN.as_bytes().to_vec(),
-            Some(0o700),
-        )?;
-        if !existing.lines().any(|s| s.trim() == LOAD) {
+        let has_menu = |text: &str| text.lines().any(|s| s.trim() == LOAD);
+        let preset_loads_menu =
+            sources_full && fs::read_to_string(&full).is_ok_and(|text| has_menu(&text));
+        if !has_menu(&existing) && !preset_loads_menu {
             add(
                 config.to_owned(),
                 append(&existing, &format!("{LOAD}\n")).into_bytes(),
@@ -285,9 +309,10 @@ fn apply(changes: Vec<Change>, interactive: bool) -> Result<bool> {
             .keep();
         fs::set_permissions(&backup, fs::Permissions::from_mode(0o700))?;
         for c in saved {
-            let mut path = backup.join(c.file.file_name().context("Invalid backup filename.")?);
+            let name = c.file.file_name().context("Invalid backup filename.")?;
+            let mut path = backup.join(name);
             if path.exists() {
-                path = backup.join("original-tmux.conf");
+                path = backup.join(format!("original-{}", name.to_string_lossy()));
             }
             fs::copy(&c.file, path)?;
         }
@@ -345,9 +370,11 @@ pub(crate) fn install(args: Args) -> Result<()> {
             println!("Start tmux in a Git repo.");
         }
         if args.full {
-            println!("Press Ctrl+A then ? for shortcuts.");
+            println!(
+                "Press Ctrl+A then Shift+A for the menu, a for Claude Code or ? for shortcuts."
+            );
         } else {
-            println!("Press your tmux prefix, then a to open twigmux.");
+            println!("Press your tmux prefix, then a to open twigmux. If a is taken, use Shift+A.");
         }
     }
     Ok(())

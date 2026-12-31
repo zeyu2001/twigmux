@@ -158,14 +158,14 @@ out.with_suffix('.location').write_text(os.getcwd())
 
     try:
         tm("new-session", "-d", "-x", "176", "-y", "47", "-s", "test", "-c", str(repo))
+        wait(lambda: tm("show-option", "-gqv", "@twigmux-active-key") == "A", "menu load")
+        assert "display-menu" in tm("list-keys", "-T", "prefix", "A")
         if plugin:
-            wait(lambda: tm("show-option", "-gqv", "@twigmux-active-key") == "A", "plugin load")
             assert tm("show-options", "-gv", "prefix") == "C-g"
             assert tm("show-options", "-gv", "status-left") == "hello"
             assert "mine" in tm("list-keys", "-T", "prefix", "a")
             assert "new-window" in tm("list-keys", "-T", "prefix", "c")
             assert "choose-tree" in tm("list-keys", "-T", "prefix", "w")
-            assert "display-menu" in tm("list-keys", "-T", "prefix", "A")
             tm("source-file", str(home / ".tmux.conf"))
             # Also exercise the executable entry point used by plugin managers.
             tm("bind-key", "A", "display-message", "already occupied")
@@ -183,9 +183,11 @@ out.with_suffix('.location').write_text(os.getcwd())
             assert str(binary) in tm("show-environment", "-g", "TWIGMUX_BIN")
             print("Plugin loaded twice, custom prefix, style and bindings preserved.", flush=True)
         else:
-            tm("source-file", "-n", str(home / ".config/tmux/tmux.conf"))
+            tm("source-file", str(home / ".config/tmux/tmux.conf"))
             assert tm("show-options", "-gv", "prefix") == "C-a"
             assert tm("show-options", "-gv", "history-limit") == "50000"
+            assert "claude" in tm("list-keys", "-T", "prefix", "a")
+            assert "display-menu" in tm("list-keys", "-T", "prefix", "A")
         pid, master = pty.fork()
         if pid == 0:
             fcntl.ioctl(0, termios.TIOCSWINSZ, struct.pack("HHHH", 47, 176, 0, 0))
@@ -195,7 +197,15 @@ out.with_suffix('.location').write_text(os.getcwd())
         # Older tmux versions require an attached client to read the message log.
         assert "error" not in tm("show-messages").lower()
         time.sleep(0.18)
-        shortcut(b"c")
+        if plugin:
+            shortcut(b"c")
+        else:
+            # Start via the menu here. The nested split below uses direct Ctrl+A c.
+            ttydata.clear()
+            shortcut(b"A")
+            wait(lambda: b"Codex" in ttydata and b"Devin" in ttydata, "full menu")
+            key(b"c")
+            print("Full preset opened the menu after reload.", flush=True)
         wait(lambda: (home / "codex.location").exists(), "Codex shortcut")
         p1 = Path((home / "codex.location").read_text().strip())
         assert json.loads((home / "codex.args").read_text()) == [
